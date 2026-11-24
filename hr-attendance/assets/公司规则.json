@@ -1,0 +1,43 @@
+{
+  "schema_version": 2,
+  "package_version": "3.1",
+  "enabled": true,
+  "validation_mode": "user-selected-rules",
+  "confirmed_by": "项目内置默认口径；使用者应核对本单位制度",
+  "source": "可配置的默认计工规则：完整月月薪公休5天，按小时逐日取整封顶；不代表所有单位制度。无固定员工、门店、月份或本月目标结果。",
+  "defaults": {
+    "paid_rest_days": 5,
+    "hourly_calculation": "capped-floor",
+    "hourly_cap_hours": 7,
+    "use_recorded_approvals": true,
+    "hourly_leave_in_credited_hours": true,
+    "no_punch_absence_zero": true,
+    "use_marked_missing_times": true,
+    "retain_departed_employees": true,
+    "opening_blank_as_zero": true,
+    "leave_exclude_recorded_rest_days": true,
+    "trust_provided_source_facts": true,
+    "allow_missing_join_date": true
+  },
+  "profile_defaults": {
+    "pay_mode": "monthly",
+    "daily_hours": 8
+  },
+  "role_rules": [
+    {
+      "pattern": "^(熟食|烧腊|烘焙)(?!.*(?:临时工|小时工|钟点工))",
+      "pay_mode": "monthly",
+      "daily_hours": 9
+    },
+    {
+      "pattern": "临时工|小时工|钟点工",
+      "pay_mode": "hourly",
+      "hours_from_role": true
+    },
+    {
+      "pattern": "飞饼.*临时工",
+      "pay_mode": "daily",
+      "hours_from_role": true
+    }
+  ]
+}
