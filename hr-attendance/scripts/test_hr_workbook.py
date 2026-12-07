@@ -21,13 +21,31 @@ class HRTests(unittest.TestCase):
         self.assertAlmostEqual(h['summary']['formal_fte'],19/26)
         self.assertIsNone(h['settings']['staffing'])
 
-    def test_each_interval_floors_and_does_not_cap_seven(self):
+    def test_floor_daily_sum_and_do_not_cap_seven(self):
         raw=raw_fixture();p=raw['people'][0]
         for d in p['daily']:d.update(parse_day('正常（休息）'))
         p['daily'][0].update(parse_day('正常- 08:00; 12:30; 13:00; 17:45'))
         p['daily'][1].update(parse_day('正常- 08:00; 20:00'))
         h,a,issues=interval_hours(p)
-        self.assertEqual(h,20);self.assertEqual([a[0]['hours'],a[1]['hours']],[8,12]);self.assertFalse(issues)
+        self.assertEqual(h,21);self.assertEqual([a[0]['hours'],a[1]['hours']],[9,12]);self.assertFalse(issues)
+        self.assertEqual(a[0]['total_minutes'],555)
+
+    def test_segment_remainders_carry_within_day_but_not_across_days(self):
+        raw=raw_fixture();p=raw['people'][0]
+        for d in p['daily']:d.update(parse_day('正常（休息）'))
+        p['daily'][0].update(parse_day('正常- 05:55; 09:32; 16:52; 20:32'))
+        # An arrival printed on the late-tag line is still a work clock.
+        p['daily'][1].update(parse_day('正常- 06:52; 10:03; 21:00;\n迟到2分钟- 17:02'))
+        p['daily'][2].update(parse_day('正常- 08:00; 08:50'))
+        p['daily'][3].update(parse_day('正常- 08:00; 08:50'))
+        hours,a,issues=interval_hours(p)
+        self.assertEqual(hours,14);self.assertEqual([d['hours'] for d in a[:4]],[7,7,0,0]);self.assertFalse(issues)
+
+    def test_invalid_time_not_silently_dropped_from_valid_pairs(self):
+        raw=raw_fixture();p=raw['people'][0]
+        p['daily'][0].update(parse_day('正常- 08:00; 12:00; 25:30; 29:00'))
+        self.assertIsNone(interval_hours(p)[0])
+        self.assertEqual(p['daily'][0]['invalid_times'],['25:30','29:00'])
 
     def test_marked_missing_and_duplicate_times(self):
         raw=raw_fixture();p=raw['people'][0]
@@ -122,8 +140,36 @@ class HRTests(unittest.TestCase):
     def test_supply_and_workshop_have_valid_units(self):
         for store,role,region in [('示例生鲜事业部','分拣员','分拣员'),('示例加工间','烧腊技工','烧腊')]:
             raw=raw_fixture(store=store);raw['people'][0]['metrics']['职务']=role
-            h=build_hr(raw,book_for(raw,region))
+            book=book_for(raw,region);book['settings']=[{'store':store,'days':27}]
+            h=build_hr(raw,book)
             self.assertEqual(h['settings']['days'],27);self.assertEqual(h['summary']['formal_days'],19)
+
+    def test_missing_department_conversion_does_not_invent_fte_or_drop_days(self):
+        raw=raw_fixture(store='生鲜事业部');raw['people'][0]['metrics']['职务']='分拣员'
+        h=build_hr(raw,book_for(raw,'分拣员'))
+        self.assertEqual(h['summary']['formal_days'],19);self.assertIsNone(h['summary']['formal_fte'])
+        self.assertTrue(any(i['field']=='conversion_days' for i in h['issues']))
+
+    def test_standard_hours_declared_leave_and_computed_hours_remain_distinct(self):
+        raw=raw_fixture();p=raw['people'][0];book=book_for(raw,'食品区','7小时临时工')
+        for d in p['daily']:d.update(parse_day('正常（休息）'))
+        p['daily'][0].update(parse_day('正常- 08:00; 12:30; 13:00; 17:45'))
+        event='正常(请假)\n事假（2天内）14.0小时（10/2 08:00 - 10/3 17:00）'
+        p['daily'][1].update(parse_day(event))
+        # Oct3 is a full rest; requested14 differs from salary deduction7.
+        with tempfile.TemporaryDirectory() as td:
+            h=build_hr(raw,book);w=openpyxl.load_workbook(export_hr([h],td),data_only=True)
+            self.assertEqual(h['people'][0]['leave_hours'],14)
+            self.assertEqual([w.worksheets[3].cell(2,c).value for c in [15,16,17]],[160,14,9])
+
+    def test_departure_insurance_columns_only_for_report_month_departures(self):
+        raw=raw_fixture();book=book_for(raw);book['records'][0].update(social='五险',accident='意外险')
+        with tempfile.TemporaryDirectory() as td:
+            for exit_date,expected in [(None,None),('2026-11-10',None),('2026-10-19','五险')]:
+                book['records'][0].update(exit=exit_date)
+                h=build_hr(raw,book);w=openpyxl.load_workbook(export_hr([h],td),data_only=True)
+                self.assertEqual(w.worksheets[3]['L2'].value,expected)
+                self.assertEqual(h['people'][0]['social'],'五险')
 
     def test_salary_profile_only_receives_real_join_metadata(self):
         raw=raw_fixture();book=book_for(raw)

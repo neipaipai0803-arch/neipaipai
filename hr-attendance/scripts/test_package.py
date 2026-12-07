@@ -19,7 +19,7 @@ def raw_fixture(period='2026-10',store='甲店',pid='x01'):
     return {'period':period,'store':store,'days':days,'source':'fixture.xlsx','people':[
       {'id':pid,'name':store+'新员工','raw_name':store+'新员工','departed':False,'source_row':5,
        'metrics':{'职务':'营业员','应出勤天数(天)':20,'实际出勤天数(天)':19,
-          '休息天数(天)':11,'标准工作时长(小时)':160,'实际工作时长(小时)':151.7,
+          '休息天数(天)':0,'标准工作时长(小时)':160,'实际工作时长(小时)':151.7,
           '迟到时长(分钟)':'--','早退时长(分钟)':'--','缺卡次数(次)':'--'},
        'daily':[{'date':f'{period}-{d:02}','source_cell':f'X{d}',**parse_day('正常- 08:00; 17:00')} for d in range(1,days+1)]}]}
 
@@ -139,6 +139,14 @@ class PackageTests(unittest.TestCase):
         r=calculate(raw,prof,rules)
         self.assertTrue(any(x['field']=='daily_hours' for x in r['issues']))
 
+    def test_invalid_hourly_time_blocks_hours_instead_of_ignoring_bad_pair(self):
+        raw=raw_fixture();p=raw['people'][0];p['metrics']['职务']='熟食临时工（7小时）'
+        p['daily'][0].update(parse_day('正常- 08:00; 12:00; 25:30; 29:00'))
+        prof,rules,_,_=load_configuration(raw)
+        result=calculate(raw,prof,rules)
+        self.assertIsNone(result['people'][0]['credited_hours'])
+        self.assertTrue(any(i['field']=='credited_hours' for i in result['issues']))
+
     def test_disabled_rule_cannot_silently_become_source_mode(self):
         with tempfile.TemporaryDirectory() as d:
             f=Path(d)/'rules.json';f.write_text('{"enabled":false}',encoding='utf-8')
@@ -175,6 +183,7 @@ class PackageTests(unittest.TestCase):
 
     def test_three_full_rests_and_four_halves_make_five_without_extra_deduction(self):
         raw=raw_fixture();p=raw['people'][0]
+        p['metrics']['休息天数(天)']=3
         for i in [4,22,26]:p['daily'][i].update(parse_day('正常（休息）'))
         for i in [11,16,18,28]:
             day=i+1
@@ -203,6 +212,27 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(audit['partial_rest_hours'],4)
         self.assertTrue(audit['problems'])
         self.assertIsNone(audit['equivalent_rest_days'])
+
+    def test_conflicting_whole_rest_summary_pauses_salary(self):
+        raw=raw_fixture();p=raw['people'][0];p['metrics']['休息天数(天)']=5
+        p['daily'][0].update(parse_day('正常（休息）'))
+        prof,rules,_,_=load_configuration(raw);result=calculate(raw,prof,rules)
+        self.assertIsNone(result['people'][0]['paid_rest_days'])
+        self.assertIsNone(result['people'][0]['actual_days'])
+
+    def test_retained_old_departure_unplanned_does_not_inherit_old_rest_metric(self):
+        raw=raw_fixture();p=raw['people'][0];p.update(departed=True)
+        p['metrics'].update({'实际出勤天数(天)':0,'休息天数(天)':6})
+        for d in p['daily']:d.update(parse_day('--'))
+        audit=rest_equivalent_audit(p,8)
+        self.assertEqual(audit['equivalent_rest_days'],0);self.assertTrue(audit['inactive_unplanned_export'])
+
+    def test_missing_expected_days_and_unplanned_period_does_not_assume_full_month(self):
+        raw=raw_fixture();p=raw['people'][0];p['metrics']['应出勤天数(天)']=None
+        p['daily'][0].update(parse_day('--'))
+        prof,rules,_,_=load_configuration(raw);result=calculate(raw,prof,rules)
+        self.assertIsNone(result['people'][0]['expected_days']);self.assertIsNone(result['people'][0]['actual_days'])
+        self.assertTrue(any(i['field']=='expected_days' for i in result['issues']))
 
     def test_leave_units_are_preserved_not_deducted(self):
         raw=raw_fixture();raw['people'][0]['metrics'].update({'事假（2天内）(小时)':4,'事假连休3天(天)':3})

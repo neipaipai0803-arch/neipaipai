@@ -127,10 +127,11 @@ def settings_for(book,raw):
     if len(rows)>1:raise ValueError('同一门店和月份的门店设置重复')
     supplied=rows[0] if rows else {};unit=unit_for(raw['store'],supplied)
     base=cfg['units'][unit];days=number(supplied.get('days'))
-    if days is None:days=raw['days']-base['conversion_rest_days']
+    # A reference month's 27 days does not establish a company rule for every month.
+    if days is None and unit in ('门店','总部'):days=raw['days']-base['conversion_rest_days']
     regular=number(supplied.get('regular_hours'));special=number(supplied.get('special_hours'))
     regular=base['regular_hours'] if regular is None else regular;special=base['special_hours'] if special is None else special
-    if not 0<days<=raw['days'] or not 0<regular<=24 or not 0<special<=24:raise ValueError('人效折算天数/日标准无效')
+    if days is not None and not 0<days<=raw['days'] or not 0<regular<=24 or not 0<special<=24:raise ValueError('人效折算天数/日标准无效')
     staffing=number(supplied.get('staffing'))
     if staffing is not None and staffing<0:raise ValueError('定编不能小于0')
     return {'unit':unit,'days':days,'regular_hours':regular,'special_hours':special,'staffing':staffing,
@@ -197,19 +198,21 @@ def interval_hours(person,daily_standard=8):
         minutes=[int(t[:2])*60+int(t[3:]) for t in times]
         intervals=[];hours=None
         descending=any(a>b for a,b in zip(d['punches'],d['punches'][1:]))
-        if descending:
+        if descending or d.get('invalid_times'):
             pass
         elif d['status'] in ('休息','未排班') and not times:hours=0
         elif len(times)%2==0 and times:
             intervals=[{'start':times[i],'end':times[i+1],'minutes':minutes[i+1]-minutes[i],
-                        'hours':(minutes[i+1]-minutes[i])//60} for i in range(0,len(times),2)]
-            hours=sum(x['hours'] for x in intervals)
+                        'hours':(minutes[i+1]-minutes[i])/60} for i in range(0,len(times),2)]
+            hours=sum(x['minutes'] for x in intervals)//60
         elif not times and d['status']=='疑似旷工':hours=0
         elif not times and d['status'] in ('事假','调休','例休') and any(e['amount']*(daily_standard if e['unit']=='天' else 1)>=daily_standard for e in d['events']):hours=0
         if hours is None:
-            problems.append({'field':'hr_hours','reason':'工作区间无法配对；不把首末卡跨度当净工时，不猜跨夜归属','source':d['source_cell'],'blocking':True})
+            problems.append({'field':'hr_hours','reason':'存在无效时间、工作区间无法配对或跨夜含义不明；请核对原记录，不猜测补齐','source':d['source_cell'],'blocking':True})
         else:total+=hours
         audit.append({'date':d['date'],'source_cell':d['source_cell'],'hours':hours,'intervals':intervals,
+                      'total_minutes':sum(x['minutes'] for x in intervals) if intervals else 0 if hours==0 else None,
+                      'rounding_basis':'当天全部区间分钟合计后除60向下取整；月工时为逐日整数小时之和',
                       'marked_missing_times':d['marked_missing_punches'],'text':d['text']})
     return (None if problems else total),audit,problems
 
@@ -229,6 +232,10 @@ def profiles_with_roster(raw,profiles,book):
 def build_hr(raw,book):
     cfg=settings_for(book,raw);start=raw['period']+'-01';end=f'{raw["period"]}-{raw["days"]:02}'
     people=[];issues=[];gaps=[]
+    if cfg['days'] is None:
+        issues.append({'field':'conversion_days','reason':'本部门未提供本月人效折算天数；请填写门店设置。参考表的27天不能自动推断为其他月份制度，天数/工时照算，折算人数留空','source':'门店设置!折算天数','blocking':True})
+    def divide_days(value):
+        return None if value is None or cfg['days'] is None else value/cfg['days']
     for p in raw['people']:
         row,problems=resolve_person(book,raw,p)
         conflicts=row.get('conflicts',{})
@@ -249,7 +256,9 @@ def build_hr(raw,book):
         leave_standard=float(label_hours[0]) if label_hours else daily
         hours,audit,hour_issues=interval_hours(p,leave_standard) if temporary else (None,[],[])
         problems.extend(hour_issues)
-        leave,leave_audit,leave_error=personal_leave_hours(p,leave_standard) if temporary else (None,[],None)
+        _,leave_audit,leave_error=personal_leave_hours(p,leave_standard) if temporary else (None,[],None)
+        leave=None if not temporary or leave_error else sum(e['requested_hours'] for e in leave_audit)
+        source_standard=number(next((v for k,v in p['metrics'].items() if k.startswith('标准工作时长')),None))
         if temporary and leave_error:problems.append({'field':'hr_leave','reason':leave_error,'source':f'附件一!{p["source_row"]}','blocking':True})
         rest=rest_equivalent_audit(p,leave_standard)
         exited=row.get('exit')
@@ -262,12 +271,14 @@ def build_hr(raw,book):
         if social and '意外险' in str(social):
             if not accident:accident='意外险'
             social=str(social).replace('/意外险','').replace('意外险','') or None
-        for k in ['join','social','accident']:
+        for k in ['join']+(['social','accident'] if exited and start<=exited<=end else []):
             if not row.get(k):gaps.append({'employee_id':p['id'],'name':p['name'],'field':k,'reason':'名册未提供，留空'})
         people.append({'id':p['id'],'name':name_key(p['name'],raw['store']),'store':raw['store'],'role':role,
           'region':region,'candidates':candidates,'employment':employment,'temporary':temporary,'daily_standard':daily,
           'join':row.get('join'),'exit':exited,'reason':row.get('reason'),'status':status,'social':social,'accident':accident,
-          'actual_days':worked,'hours':hours,'leave_hours':leave,'daily_hours':audit,'rest_audit':rest,
+          'actual_days':worked,'hours':hours,'source_standard_hours':source_standard,'leave_hours':leave,
+          'leave_audit':leave_audit,'insurance_for_month_exit':bool(exited and start<=exited<=end),
+          'daily_hours':audit,'rest_audit':rest,
           'inactive':inactive,'source':row.get('source'),'raw_source_row':p['source_row']})
         issues.extend({**i,'employee_id':p['id'],'name':p['name']} for i in problems)
     # Format errors are kept with the source record, without copying unrelated roster/private values.
@@ -293,17 +304,19 @@ def build_hr(raw,book):
     for g in group_names:
         days=total(g,False);hours=total(g,True)
         standard=cfg['special_hours'] if g in ('熟食区','烘焙区') else cfg['regular_hours']
-        fte=None if days is None else days/cfg['days'];tfte=None if hours is None else hours/cfg['days']/standard
+        fte=divide_days(days);tfte=divide_days(hours)
+        if tfte is not None:tfte/=standard
         groups.append({'region':g,'days':days,'formal_fte':fte,'hours':hours,'temporary_fte':tfte,'total_fte':None if fte is None or tfte is None else fte+tfte})
     formal=total(None,False);hours=total(None,True)
-    fte=None if formal is None else formal/cfg['days']
+    fte=divide_days(formal)
     temps=[p for p in active if p['temporary']]
-    tfte=None if any(p['hours'] is None for p in temps) or any(p['temporary'] is None for p in active) else sum(p['hours']/p['daily_standard']/cfg['days'] for p in temps)
+    tfte=None if cfg['days'] is None or any(p['hours'] is None for p in temps) or any(p['temporary'] is None for p in active) else sum(p['hours']/p['daily_standard']/cfg['days'] for p in temps)
     fresh=[p for p in active if set(p['candidates'])<=FRESH]
     ambiguous_fresh=any(set(p['candidates'])&FRESH and (not set(p['candidates'])<=FRESH or p['temporary'] is None) for p in active)
     fd=sum(p['actual_days'] or 0 for p in fresh if not p['temporary']) if not ambiguous_fresh and all(p['actual_days'] is not None for p in fresh if not p['temporary']) else None
     fh=sum(p['hours'] or 0 for p in fresh if p['temporary']) if not ambiguous_fresh and all(p['hours'] is not None for p in fresh if p['temporary']) else None
-    ff=None if fd is None else fd/cfg['days'];ft=None if fh is None else fh/cfg['days']/cfg['regular_hours']
+    ff=divide_days(fd);ft=divide_days(fh)
+    if ft is not None:ft/=cfg['regular_hours']
     summary={'formal_days':formal,'formal_fte':fte,'temporary_hours':hours,'temporary_fte':tfte,
              'total_fte':None if fte is None or tfte is None else fte+tfte,
              'fresh_days':fd,'fresh_formal_fte':ff,'fresh_hours':fh,'fresh_temporary_fte':ft,
@@ -312,7 +325,7 @@ def build_hr(raw,book):
              'hires_temporary':count_event(True,'join'),'exits_temporary':count_event(True,'exit')}
     return {'period':raw['period'],'store':raw['store'],'settings':cfg,'people':people,'groups':groups,'summary':summary,'simulated_input':book.get('simulated',False),
             'issues':issues,'data_gaps':gaps,'calculation_complete':not issues,
-            'basis':'正式工取原始实际出勤；临时工每个工作区间向下取整后相加，不封顶、不重复扣请假；人效分母不扣个人出勤'}
+            'basis':'正式工取原始实际出勤；临时工当天各区间分钟先合计再向下取整，全月按日累加，不封顶、不重复扣请假；O保留原始标准工时、Q填写计算工时；人效分母不扣个人出勤'}
 
 def put(s,row,col,value):
     c=s.cell(row,col);c.value=value
@@ -337,7 +350,8 @@ def export_hr(reports,out):
     w=openpyxl.load_workbook(ROOT/'assets/人事报表模板.xlsx');month=int(reports[0]['period'][5:])
     for ws in w:ws.title=ws.title.replace('月',f'{month}月',1) if ws.title.startswith('月') else f'{month}{ws.title}'
     main,supply,workshop,detail=w.worksheets
-    put(main,1,2,reports[0]['settings']['days']);put(main,1,10,f'{reports[0]["period"]}人员数据汇总')
+    days={r['settings']['days'] for r in reports if r['settings']['unit'] in ('门店','总部')}
+    put(main,1,2,next(iter(days)) if len(days)==1 else None);put(main,1,10,f'{reports[0]["period"]}人员数据汇总')
     if any(r.get('simulated_input') for r in reports):
         put(main,1,10,f'{reports[0]["period"]}人员数据汇总（模拟资料验证）')
         put(main,1,4,'模拟')
@@ -366,7 +380,13 @@ def export_hr(reports,out):
         for off,key in enumerate(['formal_days','formal_fte','temporary_hours','temporary_fte','total_fte']):put(main,r,56+off,s[key])
         put(main,r,61,cfg['staffing'])
         for off,key in enumerate(['fresh_days','fresh_formal_fte','fresh_hours','fresh_temporary_fte','fresh_total_fte']):put(main,r,64+off,s[key] if cfg['unit']=='门店' else None)
-        if cfg['staffing'] is None:put(main,r,62,'核定定编未提供')
+        notes=[]
+        if cfg['staffing'] is None:notes.append('核定定编未提供')
+        notes.append('人效折算天数未确认' if cfg['days'] is None else f'人效折算标准{cfg["days"]:g}天')
+        put(main,r,62,'；'.join(notes))
+    for sheet,relevant in [(supply,supply_rows),(workshop,workshop_rows)]:
+        values={r['settings']['days'] for r in relevant}
+        put(sheet,1,2,next(iter(values)) if len(values)==1 else None)
     total_row=len(reports)+4
     put(main,total_row,1,'合计');main.merge_cells(start_row=total_row,start_column=1,end_row=total_row,end_column=3)
     for col,key in [(5,'hires_formal'),(6,'exits_formal'),(7,'hires_temporary'),(8,'exits_temporary')]:
@@ -377,7 +397,8 @@ def export_hr(reports,out):
     row=2
     for report in reports:
         for p in report['people']:
-            vals=[row-1,p['store'],p['region'],p['role'],p['name'],p['employment'],p['store']+p['name'],p['status'],None,p['reason'],None,p['social'],p['accident'],p['actual_days'] if p['temporary'] is False else None,p['hours'] if p['temporary'] else None,p['leave_hours'] if p['temporary'] else None,p['hours'] if p['temporary'] else None,None]
+            departed_insurance=p.get('insurance_for_month_exit',False)
+            vals=[row-1,p['store'],p['region'],p['role'],p['name'],p['employment'],p['store']+p['name'],p['status'],None,p['reason'],None,p['social'] if departed_insurance else None,p['accident'] if departed_insurance else None,p['actual_days'] if p['temporary'] is False else None,p.get('source_standard_hours') if p['temporary'] else None,p['leave_hours'] if p['temporary'] else None,p['hours'] if p['temporary'] else None,None]
             for col,val in enumerate(vals,1):put(detail,row,col,val)
             date_cell(detail,row,9,p['exit']);date_cell(detail,row,11,p['join'])
             if p['status']=='离职':detail.cell(row,5).font=Font(name='宋体',size=10,color='FFFF0000')
@@ -386,6 +407,7 @@ def export_hr(reports,out):
         style_body(s,last,col);s.freeze_panes='C4'
         s.print_area=f'A1:{openpyxl.utils.get_column_letter(col)}{max(last,4)}'
     for rr in range(4,total_row+1):
+        if rr<total_row:main.row_dimensions[rr].height=48
         main.cell(rr,60).fill=PatternFill('solid',fgColor='FFFFFF00')
         main.cell(rr,68).fill=PatternFill('solid',fgColor='FFA9D18E')
         if rr<total_row and reports[rr-4]['settings']['unit'] in ('生鲜事业部','加工间'):main.cell(rr,2).fill=PatternFill('solid',fgColor='FFFFFF00')

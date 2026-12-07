@@ -38,6 +38,8 @@ def fingerprint(obj):
 def parse_day(text):
     text = str(text or "--")
     first = text.split("\n", 1)[0]
+    time_candidates=re.findall(r'(?<!\d)(\d{1,2}:\d{1,2})(?!\d)',text)
+    invalid_times=list(dict.fromkeys(t for t in time_candidates if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',t)))
     punches = re.findall(r"(?<!\d)([012]\d:[0-5]\d)(?!\d)", re.sub(r"缺卡[（(][^）)]*[）)]","",first))
     punches = [x for x in punches if int(x[:2]) < 24]
     extra=re.findall(r"(?:迟到|早退)\d+(?:\.\d+)?分钟\s*[-－]\s*([012]\d:[0-5]\d)",text[len(first):])
@@ -76,7 +78,7 @@ def parse_day(text):
         status = "外出"
     else:
         status = "正常"
-    return {"text":text,"punches":punches,"events":events,"status":status,
+    return {"text":text,"punches":punches,"events":events,"status":status,"invalid_times":invalid_times,
             "raw_punches":raw_punches,"duplicate_punches":duplicate_punches,
             "marked_missing_punches":marked_missing_punches,
             "system_missing":system_missing,"system_late":system_late}
@@ -264,11 +266,16 @@ def rest_equivalent_audit(person, daily_hours):
     partial=sum(e['equivalent_days'] for e in entries) if all(e['equivalent_days'] is not None for e in entries) else None
     if any('例休' in d['text'] and not any(e['kind'].startswith('例休') for e in d['events']) for d in person['daily']):
         problems.append('存在无法解析的例休记录')
+    raw_full=number(next((v for k,v in person['metrics'].items() if k.startswith('休息天数')),None))
+    proposed=len(full)+partial if partial is not None else None
+    inactive_export=person.get('departed') and number(next((v for k,v in person['metrics'].items() if k.startswith('实际出勤天数')),None))==0 and all(d['status']=='未排班' for d in person['daily'])
+    if not inactive_export and raw_full is not None and all(v is None or abs(raw_full-v)>1e-6 for v in [len(full),proposed]):
+        problems.append('原月汇总休息天数与逐日整休/折算公休均不一致，不能静默按较小值计薪；请核对原记录')
     total=round(len(full)+partial,6) if partial is not None and not problems else None
     return {'full_rest_dates':[d['date'] for d in full],'full_rest_cells':[d['source_cell'] for d in full],
             'full_rest_days':len(full),'partial_rest_event_count':len(entries),'partial_rest_hours':hours,
             'partial_rest_days':round(partial,6) if partial is not None else None,'equivalent_rest_days':total,
-            'raw_partial_rest_hours':raw_hours,'entries':entries,'problems':problems,
+            'raw_partial_rest_hours':raw_hours,'raw_rest_days':raw_full,'inactive_unplanned_export':bool(inactive_export),'entries':entries,'problems':problems,
             'basis':'整天休息 + 去重例休申报小时/个人日标准；不用申请时段跨度，不用异常天数，不再次扣已包含的公休'}
 
 
@@ -426,7 +433,9 @@ def calculate(raw, profiles=None, rules=None, confirmations=None, schedules=None
                             allocated_events.update(e["key"] for e in fresh)
                             d[field+"_basis"]="原始申请记录，按事件去重汇总"
             if prof.get("pay_mode")=="hourly" and d["credited_hours"] is None:
-                if d["status"] in ("休息","未排班"): d["credited_hours"]=0
+                if d.get('invalid_times'):
+                    issue(p,date,'credited_hours','时间格式无效，请核对后再计算，不忽略错误时间',evidence=d['text'])
+                elif d["status"] in ("休息","未排班"): d["credited_hours"]=0
                 elif rules.get("defaults",{}).get("hourly_calculation")=="capped-floor":
                     times=[int(t[:2])*60+int(t[3:]) for t in d['calculation_punches']]
                     if not times and d['status']=='疑似旷工' and rules.get('defaults',{}).get('no_punch_absence_zero') is True:
@@ -495,7 +504,10 @@ def calculate(raw, profiles=None, rules=None, confirmations=None, schedules=None
             if rest is None:
                 issue(p,'*','paid_rest_days','；'.join(rest_audit['problems']) or '无法从附件一核定整休与半天例休')
         expected=get("expected_days")
-        if expected is None and rest is not None and not partial_month and prof.get("pay_mode")=="monthly": expected=days-rest
+        incomplete_period=not inactive_retained and prof.get('pay_mode')=='monthly' and metric('应出勤天数') is None and any(d['status']=='未排班' for d in p['daily'])
+        if expected is None and incomplete_period:
+            issue(p,'*','expected_days','缺少应出勤且含未排班日期，无法确认完整计薪期间；不自动按整月计算，请核对有效在职/排班期间')
+        if expected is None and not incomplete_period and rest is not None and not partial_month and prof.get("pay_mode")=="monthly": expected=days-rest
         if expected is None and partial_month and source_mode and prof.get('pay_mode')=='monthly': expected=metric('应出勤天数')
         if expected is None and partial_month and not source_mode: issue(p,"*","expected_days","当月入离职，应出勤天数须按有效在职期间确认")
         mode=prof.get("pay_mode")

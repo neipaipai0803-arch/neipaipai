@@ -93,7 +93,7 @@ def load_configuration(raw,package=PACKAGE,profiles_path=None,monthly_path=None,
         for k,names in aliases.items():
             source_value=next((v for name,v in person['metrics'].items() if any(name.startswith(prefix) for prefix in names) and v not in (None,'','--')),'')
             profile[k]=extra.get(k,source_value)
-    config={'package_version':'4.0','input_mode':'generic-raw-report','store':raw['store'],'period':raw['period'],
+    config={'package_version':'4.1','input_mode':'generic-raw-report','store':raw['store'],'period':raw['period'],
       'mode':'company-policy' if policy else 'source-statistics','embedded_employee_records':0,
       'source':'本次原始月报 + 包内明确计工规则；公休取原始休息与例休，不读取历史人工成品，不预置员工、门店、月份',
       'rules_authority':(policy or {}).get('confirmed_by','用户明确选择原表统计整理'),

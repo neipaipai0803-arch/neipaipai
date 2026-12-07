@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "package_version": "4.0",
+  "package_version": "4.1",
   "enabled": true,
   "validation_mode": "user-selected-rules",
   "confirmed_by": "项目内置默认口径；使用者应核对本单位制度",
