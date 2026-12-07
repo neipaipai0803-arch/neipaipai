@@ -85,50 +85,8 @@ def parse_day(text):
 
 
 def read_raw(path, period, store):
-    year, month = map(int, period.split("-"))
-    days = calendar.monthrange(year, month)[1]
-    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    try:
-        ws = wb.active
-        rows = list(ws.values)
-        hr = next((i for i,row in enumerate(rows[:12]) if "姓名" in row and "账号" in row), None)
-        if hr is None:
-            raise ValueError("未找到企业微信姓名/账号表头")
-        top, sub = rows[hr], rows[hr+1]
-        headers = [str(sub[i] or top[i] or "").strip() for i in range(len(top))]
-        namecol, idcol = top.index("姓名"), top.index("账号")
-        rulecol = top.index("所属规则") if "所属规则" in top else None
-        daycols = {}
-        for i, label in enumerate(headers):
-            m = re.fullmatch(r"(\d{1,2})\s*星期[一二三四五六日天]", label)
-            if m: daycols[int(m.group(1))] = i
-        if set(daycols) != set(range(1,days+1)):
-            raise ValueError("原始表日号与所选月份天数不一致")
-        info = " ".join(str(x or "") for row in rows[:hr] for x in row)
-        span = re.search(r"统计时间[:：]\s*(\d{1,2})-(\d{1,2})\s*[～~至]\s*(\d{1,2})-(\d{1,2})",info)
-        if span and tuple(map(int,span.groups())) != (month,1,month,days):
-            raise ValueError("统计时间与所选月份不一致")
-        made = re.search(r"制表时间[:：]\s*(\d{4})-(\d{2})",info)
-        if made:
-            made_y,made_m = map(int,made.groups())
-            inferred_y = made_y - (month > made_m)
-            if year != inferred_y: raise ValueError("所选年份与导出时间不一致")
-        people, used = [], set()
-        for rn,row in enumerate(rows[hr+2:],hr+3):
-            if not row[namecol]: continue
-            if rulecol is not None and str(row[rulecol] or "").strip() != store: continue
-            key = str(row[idcol] or "").strip()
-            if not key or key in used: raise ValueError(f"账号缺失或重复: 第{rn}行")
-            used.add(key)
-            metrics = {headers[i]:(row[i].isoformat()[:10] if isinstance(row[i],(dt.date,dt.datetime)) else row[i]) for i in range(len(headers)) if i not in daycols.values()}
-            people.append({"id":key,"name":clean_name(row[namecol]),"raw_name":str(row[namecol]),
-                "departed":"已离职" in str(row[namecol]), "source_row":rn,"metrics":metrics,
-                "daily":[{"date":f"{period}-{d:02}","source_cell":f"{openpyxl.utils.get_column_letter(daycols[d]+1)}{rn}",
-                          **parse_day(row[daycols[d]])} for d in range(1,days+1)]})
-        if not people: raise ValueError("所选门店没有数据")
-        return {"period":period,"store":store,"days":days,"source":str(Path(path).resolve()),"people":people}
-    finally:
-        wb.close()
+    from raw_input import read_group
+    return read_group(path,period,store)
 
 
 def read_csv(path):

@@ -4,7 +4,7 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import Font,Alignment
 
-def create(period,out,extended=False):
+def create(period,out,extended=False,single_header=False,flexible_groups=False):
     year,month=map(int,period.split('-'));days=calendar.monthrange(year,month)[1]
     fields=['应出勤天数(天)','实际出勤天数(天)','休息天数(天)','正常天数(天)','异常天数(天)',
             '标准工作时长(小时)','实际工作时长(小时)','迟到次数(次)','迟到时长(分钟)','早退次数(次)',
@@ -15,7 +15,7 @@ def create(period,out,extended=False):
     w=Workbook();s=w.active;s.title='上下班打卡_月报'
     s.append(['上下班打卡_月报（全为虚构示例）'])
     s.append([f'统计时间:{month:02d}-01 ～ {month:02d}-{days:02d}     制表时间:{year}-{month:02d}-{days:02d} 18:00'])
-    s.append(['姓名','账号','所属规则','基础信息',None,None,'考勤概况',*[None]*(len(headers)-7)])
+    if not single_header:s.append(['姓名','账号','所属规则','基础信息',None,None,'考勤概况',*[None]*(len(headers)-7)])
     s.append(headers)
     employees=[('示例员工甲','营业员','示例门店'),('示例员工乙','熟食营业员','示例门店'),('示例员工丙','熟食临时工（7小时）','示例门店')]
     if extended:employees.extend([('示例员工丁','分拣员','示例生鲜事业部'),('示例员工戊','烧腊技工','示例加工间'),('示例员工己','熟食临时工（7小时）','示例加工间')])
@@ -35,9 +35,11 @@ def create(period,out,extended=False):
         stats=[worked,worked,len(rests),worked,0,round(minutes/60,6),round(minutes/60,6),
                *['--']*12,9 if index==1 else '--','--']
         assert len(stats)==21
-        s.append([name,f'demo-{index+1:03d}',store,'示例部门',role,f'DEMO{index+1}',*stats,*texts])
-    for c in s[4]:c.font=Font(bold=True);c.alignment=Alignment(wrap_text=True)
-    s.row_dimensions[4].height=45;s.freeze_panes='AB5'
+        rule='示例灵活打卡组' if flexible_groups and store!='示例门店' else store
+        s.append([name,f'demo-{index+1:03d}',rule,'示例部门',role,f'DEMO{index+1}',*stats,*texts])
+    headerrow=3 if single_header else 4
+    for c in s[headerrow]:c.font=Font(bold=True);c.alignment=Alignment(wrap_text=True)
+    s.row_dimensions[headerrow].height=45;s.freeze_panes=f'AB{headerrow+1}'
     for key in ['A','B','C','D','E']:s.column_dimensions[key].width=22
     out=Path(out);out.parent.mkdir(parents=True,exist_ok=True);w.save(out)
     hr=Workbook();a=hr.active;a.title='在职名册';d=hr.create_sheet('离职名册');settings=hr.create_sheet('门店设置')
@@ -60,4 +62,5 @@ def create(period,out,extended=False):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--period',default='2026-10');p.add_argument('--out',required=True)
     p.add_argument('--with-departments',action='store_true')
-    a=p.parse_args();create(a.period,a.out,a.with_departments);print('Created fictional sample:',a.out)
+    p.add_argument('--single-header',action='store_true');p.add_argument('--flexible-groups',action='store_true')
+    a=p.parse_args();create(a.period,a.out,a.with_departments,a.single_header,a.flexible_groups);print('Created fictional sample:',a.out)

@@ -34,6 +34,7 @@ def field(label):
       '适用月份':'period','月份':'period','单位类型':'unit','折算天数':'days','定编人数':'staffing',
       '门店人员定编制':'staffing','后勤食百生鲜日标准小时':'regular_hours','熟食烘焙日标准小时':'special_hours',
       '原部门':'previous_store','原岗位':'previous_role','执行时间':'effective'}
+    exact['考勤规则别名']='rule_aliases'
     if v in exact:return exact[v]
     if v.startswith('用工形式'):return 'employment'
     if v.startswith('异动'):
@@ -73,10 +74,12 @@ def sparse_rows(path):
             result.append(ids)
     return result
 
-def read_workbook(path):
+def read_workbook(path,sheet_names=None):
     path=Path(path).resolve();wb=openpyxl.load_workbook(path,data_only=True)
     indexed=sparse_rows(path);records=[];settings=[];problems=[];sheets=[]
+    if sheet_names and not set(sheet_names)<=set(wb.sheetnames):raise ValueError('指定人事工作表不存在')
     for pos,ws in enumerate(wb):
+        if sheet_names and ws.title not in sheet_names:continue
         ids=indexed[pos] if pos<len(indexed) else range(1,min(ws.max_row,100000)+1)
         header=None;mapping={}
         for rn in [i for i in ids if i<=15]:
@@ -231,7 +234,7 @@ def profiles_with_roster(raw,profiles,book):
 
 def build_hr(raw,book):
     cfg=settings_for(book,raw);start=raw['period']+'-01';end=f'{raw["period"]}-{raw["days"]:02}'
-    people=[];issues=[];gaps=[]
+    people=[];issues=list(raw.get('scope_issues',[]));gaps=[]
     if cfg['days'] is None:
         issues.append({'field':'conversion_days','reason':'本部门未提供本月人效折算天数；请填写门店设置。参考表的27天不能自动推断为其他月份制度，天数/工时照算，折算人数留空','source':'门店设置!折算天数','blocking':True})
     def divide_days(value):
@@ -323,6 +326,12 @@ def build_hr(raw,book):
              'fresh_total_fte':None if ff is None or ft is None else ff+ft,
              'hires_formal':count_event(False,'join'),'exits_formal':count_event(False,'exit'),
              'hires_temporary':count_event(True,'join'),'exits_temporary':count_event(True,'exit')}
+    if raw.get('scope_issues'):
+        # The unit population is incomplete. Do not present its partial sums as totals.
+        summary={k:None for k in summary}
+        for group in groups:
+            for k in group:
+                if k!='region':group[k]=None
     return {'period':raw['period'],'store':raw['store'],'settings':cfg,'people':people,'groups':groups,'summary':summary,'simulated_input':book.get('simulated',False),
             'issues':issues,'data_gaps':gaps,'calculation_complete':not issues,
             'basis':'正式工取原始实际出勤；临时工当天各区间分钟先合计再向下取整，全月按日累加，不封顶、不重复扣请假；O保留原始标准工时、Q填写计算工时；人效分母不扣个人出勤'}
@@ -350,7 +359,8 @@ def export_hr(reports,out):
     w=openpyxl.load_workbook(ROOT/'assets/人事报表模板.xlsx');month=int(reports[0]['period'][5:])
     for ws in w:ws.title=ws.title.replace('月',f'{month}月',1) if ws.title.startswith('月') else f'{month}{ws.title}'
     main,supply,workshop,detail=w.worksheets
-    days={r['settings']['days'] for r in reports if r['settings']['unit'] in ('门店','总部')}
+    header_reports=[r for r in reports if r['settings']['unit'] in ('门店','总部')] or reports
+    days={r['settings']['days'] for r in header_reports}
     put(main,1,2,next(iter(days)) if len(days)==1 else None);put(main,1,10,f'{reports[0]["period"]}人员数据汇总')
     if any(r.get('simulated_input') for r in reports):
         put(main,1,10,f'{reports[0]["period"]}人员数据汇总（模拟资料验证）')
