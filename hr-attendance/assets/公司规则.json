@@ -1,12 +1,12 @@
 {
   "schema_version": 2,
-  "package_version": "3.1",
+  "package_version": "4.0",
   "enabled": true,
   "validation_mode": "user-selected-rules",
   "confirmed_by": "项目内置默认口径；使用者应核对本单位制度",
-  "source": "可配置的默认计工规则：完整月月薪公休5天，按小时逐日取整封顶；不代表所有单位制度。无固定员工、门店、月份或本月目标结果。",
+  "source": "公休从本次原始月报整天休息及去重例休申报量折算，不固定5天；其他已选计薪规则保留。无固定员工、门店、月份或目标结果。",
   "defaults": {
-    "paid_rest_days": 5,
+    "paid_rest_source": "raw-rest-equivalent",
     "hourly_calculation": "capped-floor",
     "hourly_cap_hours": 7,
     "use_recorded_approvals": true,

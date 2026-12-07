@@ -1,0 +1,11 @@
+{
+  "version": "4.0",
+  "source": "沿用参考人效表的折算标准：10月31天时门店26天、事业部和加工间27天；门店设置可按月份覆盖。折算标准不等于个人公休。",
+  "hours": "每个工作区间分别按小时向下取整，再累加；不套计薪每日7小时上限。",
+  "units": {
+    "门店": {"conversion_rest_days": 5, "regular_hours": 8, "special_hours": 9},
+    "总部": {"conversion_rest_days": 5, "regular_hours": 8, "special_hours": 8},
+    "生鲜事业部": {"conversion_rest_days": 4, "regular_hours": 8, "special_hours": 8},
+    "加工间": {"conversion_rest_days": 4, "regular_hours": 9, "special_hours": 9}
+  }
+}

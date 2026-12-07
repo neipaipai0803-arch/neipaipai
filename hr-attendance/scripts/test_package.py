@@ -103,8 +103,8 @@ class PackageTests(unittest.TestCase):
         _,policy,_,c=load_configuration(raw_fixture())
         self.assertIsNotNone(policy)
         self.assertEqual(c['mode'],'company-policy')
-        self.assertEqual(policy['defaults']['paid_rest_days'],5)
-        self.assertNotIn('paid_rest_source',policy['defaults'])
+        self.assertEqual(policy['defaults']['paid_rest_source'],'raw-rest-equivalent')
+        self.assertNotIn('paid_rest_days',policy['defaults'])
         self.assertFalse(policy.get('employees'))
         self.assertEqual(c['embedded_employee_records'],0)
 
@@ -112,12 +112,13 @@ class PackageTests(unittest.TestCase):
         for period in ['2025-02','2024-02','2026-11','2026-10']:
             raw=raw_fixture(period,store='新门店',pid='new-'+period)
             raw['people'][0]['metrics']['休息天数(天)']=3
+            for d in raw['people'][0]['daily'][:3]:d.update(parse_day('正常（休息）'))
             prof,rules,_,cfg=load_configuration(raw)
             p=calculate(raw,prof,rules)['people'][0]
-            self.assertEqual(p['expected_days'],raw['days']-5)
-            self.assertEqual(p['actual_days'],raw['days']-5)
+            self.assertEqual(p['expected_days'],raw['days']-3)
+            self.assertEqual(p['actual_days'],raw['days']-3)
             self.assertEqual(p['hours_per_day'],8)
-            self.assertEqual(p['paid_rest_days'],5)
+            self.assertEqual(p['paid_rest_days'],3)
             self.assertEqual(p['balance_hours'],0)
 
     def test_role_standards_and_actual_hourly_work_not_daily_quota(self):
@@ -147,21 +148,23 @@ class PackageTests(unittest.TestCase):
             self.assertIsNone(policy)
             self.assertEqual(cfg['mode'],'source-statistics')
 
-    def test_source_rest_days_do_not_replace_selected_paid_rest_rule(self):
+    def test_daily_rests_work_even_when_source_summary_is_blank(self):
         raw=raw_fixture();raw['people'][0]['metrics']['休息天数(天)']='--'
+        for d in raw['people'][0]['daily'][:2]:d.update(parse_day('正常（休息）'))
         prof,rules,_,_=load_configuration(raw)
         r=calculate(raw,prof,rules)
-        self.assertEqual(r['people'][0]['expected_days'],26)
-        self.assertEqual(r['people'][0]['paid_rest_days'],5)
+        self.assertEqual(r['people'][0]['expected_days'],29)
+        self.assertEqual(r['people'][0]['paid_rest_days'],2)
         self.assertFalse(any(x['field']=='paid_rest_days' for x in r['issues']))
 
     def test_missing_card_days_are_not_deducted_as_absent_days(self):
         raw=raw_fixture();raw['people'][0]['metrics'].update({'休息天数(天)':3,'实际出勤天数(天)':28,'正常天数(天)':26,'异常天数(天)':2})
         for i in [0,8]:raw['people'][0]['daily'][i].update(parse_day('正常- 14:46 缺卡(06:00);'))
+        for i in [4,22,26]:raw['people'][0]['daily'][i].update(parse_day('正常（休息）'))
         prof,rules,_,_=load_configuration(raw)
         p=calculate(raw,prof,rules)['people'][0]
-        self.assertEqual(p['expected_days'],26)
-        self.assertEqual(p['actual_days'],26)
+        self.assertEqual(p['expected_days'],28)
+        self.assertEqual(p['actual_days'],28)
         self.assertEqual(p['missing_cards'],2)
 
     def test_default_missing_join_date_does_not_block_computation(self):

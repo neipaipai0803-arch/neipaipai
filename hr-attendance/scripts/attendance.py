@@ -370,10 +370,11 @@ def calculate(raw, profiles=None, rules=None, confirmations=None, schedules=None
         if opening is None: issue(p,"*","opening_hours","缺少上月余假；空白不能当0")
         rest=get("paid_rest_days")
         needs_rest=prof.get("pay_mode")=="monthly" and not partial_month
-        if rest is None and needs_rest:
+        rest_from_raw=rules.get('defaults',{}).get('paid_rest_source')=='raw-rest-equivalent'
+        if rest is None and needs_rest and not rest_from_raw:
             if rules.get('defaults',{}).get('paid_rest_source')=='raw-rest-days':rest=metric('休息天数')
             else:rest=number(rules.get("employees",{}).get(pid,{}).get("paid_rest_days",rules.get("defaults",{}).get("paid_rest_days")))
-        if rest is None and needs_rest: issue(p,"*","paid_rest_days","本次规则要求的休息天数缺失，请核实该员工原始字段；不自动回退固定5天")
+        if rest is None and needs_rest and not rest_from_raw: issue(p,"*","paid_rest_days","本次规则要求的休息天数缺失，请核实该员工原始字段；不自动回退固定5天")
         seen=set();events=[];odd=[];schedule_late=[];schedule_missing=[];allocated_events=set()
         for d in p["daily"]:
             date=d["date"]
@@ -488,8 +489,14 @@ def calculate(raw, profiles=None, rules=None, confirmations=None, schedules=None
         if missing is None:
             if odd and any(d["expected_punches"] is None for d in p["daily"] if d["date"] in odd): missing=None
             else: missing=sum(max(0,int(d["expected_punches"])-len(d["punches"])) if d["expected_punches"] is not None else d['system_missing'] for d in p['daily'])
+        rest_audit=rest_equivalent_audit(p,h)
+        if rest_from_raw and rest is None and prof.get('pay_mode') in ('monthly','daily'):
+            rest=rest_audit['equivalent_rest_days']
+            if rest is None:
+                issue(p,'*','paid_rest_days','；'.join(rest_audit['problems']) or '无法从附件一核定整休与半天例休')
         expected=get("expected_days")
         if expected is None and rest is not None and not partial_month and prof.get("pay_mode")=="monthly": expected=days-rest
+        if expected is None and partial_month and source_mode and prof.get('pay_mode')=='monthly': expected=metric('应出勤天数')
         if expected is None and partial_month and not source_mode: issue(p,"*","expected_days","当月入离职，应出勤天数须按有效在职期间确认")
         mode=prof.get("pay_mode")
         actual=get("actual_days")
@@ -505,7 +512,6 @@ def calculate(raw, profiles=None, rules=None, confirmations=None, schedules=None
         elif mode!="hourly" and actual is None: issue(p,"*","actual_days","按天、离职或计工方式不明，需确认实际计薪出勤天数")
         if actual is not None and actual<0: raise ValueError("事假超过应出勤，需核对规则与原始数据")
         balance=round(opening+ot-off,6) if all(x is not None for x in [opening,ot,off]) else None
-        rest_audit=rest_equivalent_audit(p,h)
         p.update({"profile":prof,"hours_per_day":h,"opening_hours":opening,"paid_rest_days":rest,
             "pay_mode":mode,"expected_days":expected,"actual_days":actual,"leave_hours":leave,"leave_deduction_hours":deduction,
             'opening_was_blank':opening_was_blank,'inactive_retained':inactive_retained,'leave_audit':leave_audit,'rest_audit':rest_audit,

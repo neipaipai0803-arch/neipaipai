@@ -14,6 +14,7 @@ import openpyxl
 from attendance import read_raw, read_csv, calculate, dump, feedback_rows, hours_feedback
 from source_report import calculate_source, profiles_from_raw, prepare_monthly
 from shift_info import read_shift_information, attach_shift_analysis
+from hr_workbook import read_workbook, profiles_with_roster, build_hr, export_hr
 
 PACKAGE=Path(__file__).resolve().parents[1]
 STATIC_FIELDS={'employee_id','name','role','join_date','pay_mode','daily_hours','report_order','source','confirmed_by'}
@@ -92,9 +93,9 @@ def load_configuration(raw,package=PACKAGE,profiles_path=None,monthly_path=None,
         for k,names in aliases.items():
             source_value=next((v for name,v in person['metrics'].items() if any(name.startswith(prefix) for prefix in names) and v not in (None,'','--')),'')
             profile[k]=extra.get(k,source_value)
-    config={'package_version':'3.1','input_mode':'generic-raw-report','store':raw['store'],'period':raw['period'],
+    config={'package_version':'4.0','input_mode':'generic-raw-report','store':raw['store'],'period':raw['period'],
       'mode':'company-policy' if policy else 'source-statistics','embedded_employee_records':0,
-      'source':'原始月报 + 包内用户选定的旧版通用计工规则；不读取历史人工成品，不预置固定门店、人员或月份',
+      'source':'本次原始月报 + 包内明确计工规则；公休取原始休息与例休，不读取历史人工成品，不预置员工、门店、月份',
       'rules_authority':(policy or {}).get('confirmed_by','用户明确选择原表统计整理'),
       'monthly_snapshot_loaded':bool(monthly),'monthly_snapshot_period':raw['period'] if monthly else None,
       'schedule_required_for_default_report':False}
@@ -102,10 +103,14 @@ def load_configuration(raw,package=PACKAGE,profiles_path=None,monthly_path=None,
 
 
 def build_result(raw_path,period=None,store=None,package=PACKAGE,confirmations=(),schedules=(),
-                 profiles_path=None,monthly_path=None,rules_path=None,shift_paths=(),mode='payroll'):
+                 profiles_path=None,monthly_path=None,rules_path=None,shift_paths=(),mode='payroll',hr_book=None):
     period,store=read_metadata(raw_path,period,store)
     raw=read_raw(raw_path,period,store)
     profiles,policy,files,config=load_configuration(raw,package,profiles_path,monthly_path,rules_path,mode)
+    roster_profile_issues=[]
+    if hr_book is not None:
+        profiles,roster_profile_issues=profiles_with_roster(raw,profiles,hr_book)
+        files.append(Path(hr_book['source']))
     shift_paths=list(dict.fromkeys(Path(p).resolve() for p in shift_paths))
     shift_info=read_shift_information(shift_paths,raw) if shift_paths else None
     assigned=[*schedules,*(shift_info['roster'] if shift_info else [])]
@@ -131,7 +136,34 @@ def build_result(raw_path,period=None,store=None,package=PACKAGE,confirmations=(
     config['shift_information_supplied']=bool(shift_paths)
     config['shift_input_types']=list(dict.fromkeys(k for f in (shift_info or {}).get('files',[]) for k in f['kinds']))
     result['configuration']=config
-    result['review_questions']=[]
+    result['review_questions']=list(result['issues'])
+    if hr_book is not None:
+        result['hr_report']=build_hr(raw,hr_book)
+        result['hr_report']['issues'].extend(roster_profile_issues)
+        disputed_joins={i['employee_id'] for i in roster_profile_issues if i['field']=='join'}
+        if disputed_joins:
+            for p in result['people']:
+                if p['id'] in disputed_joins and p['pay_mode']=='monthly':p['expected_days']=None;p['actual_days']=None
+            for p in result['hr_report']['people']:
+                if p['id'] in disputed_joins:
+                    p['join']=None
+                    key='hires_temporary' if p['temporary'] else 'hires_formal'
+                    result['hr_report']['summary'][key]=None
+            result['issues'].extend(i for i in roster_profile_issues if i['field']=='join')
+            result['status'].update(calculation_complete=False,pending_items=len(result['issues']))
+            result['status']['issue_categories']['join']=len(disputed_joins)
+        result['hr_report']['calculation_complete']=not result['hr_report']['issues']
+        result['review_questions'].extend(result['hr_report']['issues'])
+        result['status']['hr_calculation_complete']=result['hr_report']['calculation_complete']
+        result['status']['hr_pending_items']=len(result['hr_report']['issues'])
+        result['status']['hr_data_gaps']=len(result['hr_report']['data_gaps'])
+        result['status']['simulated_input']=hr_book.get('simulated',False)
+        if result['hr_report']['data_gaps'] or hr_book.get('simulated'):
+            result['status']['business_ready']=False
+        config['hr_workbook_supplied']=True
+        if result['hr_report']['issues']:
+            result['status']['workflow_complete']=False
+            result['status']['business_ready']=False
     return result,files
 
 
@@ -165,10 +197,11 @@ def all_stores(raw_path,period=None,store=None):
 
 
 def main():
-    ap=argparse.ArgumentParser(description='输入原始月报及排班信息，识别班次目录或员工逐日排班并生成两张报表。')
+    ap=argparse.ArgumentParser(description='原始月报生成附件二三；补充人事工作簿后生成四张人事人效表。')
     ap.add_argument('--raw',required=True);ap.add_argument('--out',required=True)
     ap.add_argument('--period');ap.add_argument('--store')
     ap.add_argument('--profiles');ap.add_argument('--monthly');ap.add_argument('--rules')
+    ap.add_argument('--hr-workbook',help='在职/离职花名册Excel，可附门店设置；不读取历史成品作为运行输入')
     ap.add_argument('--mode',choices=['payroll','source'],default='payroll',help='默认按包内旧版规则计工；仅明确要求复制系统统计时选择source')
     ap.add_argument('--exporter',choices=['auto','artifact','portable'],default='auto')
     ap.add_argument('--calculate-only',action='store_true',help='只输出可审计计算JSON，不导出Excel')
@@ -185,7 +218,8 @@ def main():
         except RuntimeError:
             if args.exporter=='artifact':raise
     exporter='artifact' if node and modules else 'portable'
-    summaries=[];used=set()
+    hr_book=read_workbook(args.hr_workbook) if args.hr_workbook else None
+    summaries=[];used=set();hr_reports=[];ask_back=[]
     for store in stores:
         safe=re.sub(r'[<>:"/\\\\|?*]','_',store).strip(' .') or '门店'
         if safe in used:safe+='_'+hashlib.sha256(store.encode()).hexdigest()[:8]
@@ -199,12 +233,22 @@ def main():
                 if key in seen:raise ValueError('同一个输入文件有重复回填')
                 seen.add(key);merged[key]=row
         result,files=build_result(raw_path,period,store,PACKAGE,list(merged.values()),(),
-                                  args.profiles,args.monthly,args.rules,shift_paths=args.shift_info,mode=args.mode)
+                                  args.profiles,args.monthly,args.rules,shift_paths=args.shift_info,mode=args.mode,hr_book=hr_book)
         result['configuration']['exporter']='none' if args.calculate_only else exporter
         target.mkdir(parents=True,exist_ok=True)
         dump(target/'data.json',result);dump(target/'status.json',result['status'])
+        if result.get('hr_report'):
+            hr_reports.append(result['hr_report']);dump(target/'人事计算依据.json',result['hr_report'])
+        questions=['# 本次需要确认的问题','只暂停依赖以下字段的结果，其余结果已继续计算。','']
+        if result['review_questions']:
+            for q in result['review_questions']:
+                questions.append(f'- {q.get("name", "")} {q.get("date", "")} {q.get("source", q.get("evidence", ""))}：{q["reason"]}')
+        else:questions.append('本次没有影响计算的待确认问题。普通资料缺项保留空白，详见待确认事项工作簿。')
+        (target/'待确认问题.md').write_text('\n'.join(questions),encoding='utf-8')
+        ask_back.extend(result['review_questions'])
         if result.get('shift_information'):dump(target/'排班解析.json',result['shift_information'])
         files=[raw_path,*files,PACKAGE/'assets/打卡报表模板.xlsx',PACKAGE/'assets/汇总报表模板.xlsx']
+        if hr_book:files.extend([PACKAGE/'assets/人效规则.json',PACKAGE/'assets/人事报表模板.xlsx'])
         files.extend(Path(p).resolve() for p in (args.confirmations,args.feedback,args.hours_feedback) if p)
         dump(target/'输入来源.json',{'mode':result['configuration']['mode'],'configuration':result['configuration'],
           'files':[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in files]})
@@ -214,8 +258,24 @@ def main():
                 subprocess.run([node,str(PACKAGE/'scripts/export.mjs'),str(target/'data.json'),str(target)],env=env,check=True)
             else:
                 subprocess.run([sys.executable,str(PACKAGE/'scripts/export_portable.py'),str(target/'data.json'),str(target)],check=True)
+            if result.get('hr_report'):
+                from export_portable import table
+                review_path=target/'待确认事项.xlsx'
+                review=openpyxl.load_workbook(review_path)
+                hr=result['hr_report']
+                table(review,'人事待确认',[['员工','字段','问题','原始位置']]+[[x.get('name'),x.get('field'),x['reason'],x.get('source')] for x in hr['issues']])
+                table(review,'人事资料缺项',[['员工','字段','说明']]+[[x.get('name'),x.get('field'),x['reason']] for x in hr['data_gaps']])
+                review.save(review_path)
         summaries.append({'store':store,'status':result['status'],'output':str(target)})
+    if hr_reports and not args.calculate_only:export_hr(hr_reports,out)
     print(json.dumps(summaries,ensure_ascii=False))
+    if ask_back:
+        grouped={}
+        for q in ask_back:grouped.setdefault(q['reason'],[]).append(q)
+        print('需要直接向用户询问以下问题；相关结果暂留空，其他计算已继续：')
+        for reason,items in grouped.items():
+            examples='、'.join(f'{q.get("name", "")} {q.get("source", "")}' for q in items[:5])
+            print(f'- {reason}。涉及{len(items)}项，例如：{examples}；全部原位置见待确认问题.md。')
 
 
 if __name__=='__main__':main()

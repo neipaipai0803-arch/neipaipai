@@ -110,7 +110,7 @@ for(const [p,r] of employeeRows){
   sheet.getRange(`A${r}:${col(dheads.length-1)}${r}`).format.rowHeight=Math.max(125,...p.daily.map(approvalHeight));
 }
 const basis=wb.worksheets.add('处理说明');
-basis.getRange('A1:B6').values=[['项目','说明'],['月份',period],['报表状态',reportState],['原始来源',path.basename(data.source)],['统计口径',sourceMode?'用户明确选择原月报统计整理，不重算工资。':'左侧保留系统原始统计；右侧按包内已选规则计工。完整月月薪带薪公休统一5天，原系统休息/异常统计另保留。明确缺卡标记时间参与计工并红字。'],['颜色','沿用原附件：浅黄为休息，蓝为事假，浅绿为调休，亮黄为加班。离职姓名、缺卡标记及据此计算的日工时红字，缺卡次数保留。']];
+basis.getRange('A1:B6').values=[['项目','说明'],['月份',period],['报表状态',reportState],['原始来源',path.basename(data.source)],['统计口径',sourceMode?'用户明确选择原月报统计整理，不重算工资。':'左侧保留系统原始统计；右侧按已选规则计工。公休取原始整休与半天例休折算，不固定5天，异常不算公休。明确缺卡标记时间参与计工并红字。'],['颜色','沿用原附件：浅黄为休息，蓝为事假，浅绿为调休，亮黄为加班。离职姓名、缺卡标记及据此计算的日工时红字，缺卡次数保留。']];
 style(basis,6,2);basis.getRange('A:A').format.columnWidth=18;basis.getRange('B:B').format.columnWidth=88;basis.getRange('B1:B6').format.wrapText=true;basis.getRange('A2:B6').format.rowHeight=42;
 if(sourceMode)basis.getRange('A5:B5').format.rowHeight=72;
 const detailPreviews=[[sheet.name,'A1:J7','人员统计'],[sheet.name,'Y1:AE7','逐日记录'],[sheet.name,`${col(24+data.days)}1:${col(dheads.length-1)}7`,'确认统计'],['处理说明','A1:B6','处理说明']];

@@ -8,8 +8,8 @@ def build(out):
     selected=[ROOT/n for n in ['README.md','SKILL.md','requirements.txt','.gitignore','.gitattributes']]
     for folder in ['scripts','references','tools']:
         selected.extend(p for p in (ROOT/folder).rglob('*') if p.is_file() and p.suffix in ['.py','.mjs','.md'])
-    selected.extend(ROOT/'assets'/n for n in ['公司规则.json','打卡报表模板.xlsx','汇总报表模板.xlsx'])
-    selected.extend(ROOT/'examples'/n for n in ['create_sample.py','原始月报_虚构示例.xlsx'])
+    selected.extend(ROOT/'assets'/n for n in ['公司规则.json','人效规则.json','打卡报表模板.xlsx','汇总报表模板.xlsx','人事报表模板.xlsx'])
+    selected.extend(ROOT/'examples'/n for n in ['create_sample.py','原始月报_虚构示例.xlsx','人事工作簿_虚构示例.xlsx'])
     out=Path(out);out.parent.mkdir(exist_ok=True,parents=True)
     with ZipFile(out,'w',ZIP_DEFLATED) as z:
         for f in sorted(set(selected)):

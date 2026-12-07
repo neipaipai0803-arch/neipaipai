@@ -12,7 +12,9 @@ _qa/
 *.xlsx
 !assets/打卡报表模板.xlsx
 !assets/汇总报表模板.xlsx
+!assets/人事报表模板.xlsx
 !examples/原始月报_虚构示例.xlsx
+!examples/人事工作簿_虚构示例.xlsx
 data.json
 status.json
 输入来源.json

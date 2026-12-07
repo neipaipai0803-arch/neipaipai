@@ -103,7 +103,7 @@ def export(data,out):
                 if d.get('used_marked_missing_times'):s.cell(r,j).font=Font(name='宋体',size=9,color=RED)
         r+=1
     s.freeze_panes='A2';s.print_area=f'A1:{s.cell(1,len(headers)).column_letter}{r-1}'
-    table(w,'处理说明',[['项目','依据'],['月份',period],['计算口径','系统原文保留在左侧；右侧按包内已选规则计工。完整月月薪带薪公休默认5天，不将缺卡异常直接扣天。' if not source else '用户明确选择原表统计整理'],['缺卡','明确标记时间参与计算并红字；与真实刷卡分开'],['期初','输入缺失时依已选旧规则以0运算、期初显示留空']])
+    table(w,'处理说明',[['项目','依据'],['月份',period],['计算口径','系统原文保留在左侧；右侧按已选规则计工。公休取原始整休与半天例休折算，不固定5天，不将缺卡异常直接扣天。' if not source else '用户明确选择原表统计整理'],['缺卡','明确标记时间参与计算并红字；与真实刷卡分开'],['期初','输入缺失时依已选旧规则以0运算、期初显示留空']])
     hourly=[p for p in people if p['pay_mode']=='hourly']
     if hourly:
         table(w,'工时回填',[['员工账号','姓名',*[str(d) for d in range(1,days+1)],'确认人','说明','输入指纹'],*[ [p['id'],p['name'],*[d['credited_hours'] for d in p['daily']],None,None,p['fingerprint']] for p in hourly]])
@@ -150,7 +150,7 @@ def export(data,out):
             a=p['rest_audit']
             rests.append([p['name'],p['hours_per_day'],metric(p,'休息天数'),'、'.join(a['full_rest_dates']),a['full_rest_days'],a['partial_rest_event_count'],a['partial_rest_hours'],a['partial_rest_days'],a['equivalent_rest_days'],p['paid_rest_days'],'；'.join(a['problems']) or a['basis']])
         table(w,'休息核对',rests)
-    table(w,'计算口径',[['项目','说明'],['模式',data['status'].get('calculation_basis')],['规则来源',data['configuration'].get('rules_authority')],['公休依据','完整月月薪默认5天；原始休息/正常/异常统计另保留'],['期初','原输入缺失时依已选规则0运算，原显示留空'],['导出','便携版写入已计算值，无外链、无公式缓存依赖']])
+    table(w,'计算口径',[['项目','说明'],['模式',data['status'].get('calculation_basis')],['规则来源',data['configuration'].get('rules_authority')],['公休依据','附件一逐日整休＋去重例休申报小时/个人日标准；不固定5天，异常不算公休'],['期初','原输入缺失时依已选规则0运算，原显示留空'],['导出','便携版写入已计算值，无外链、无公式缓存依赖']])
     w.save(out/'待确认事项.xlsx')
     print('Portable export saved: 3 workbooks')
 
